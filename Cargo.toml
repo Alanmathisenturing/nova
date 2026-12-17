@@ -8,7 +8,8 @@ members = [
   "crates/nova-workforce",
   "crates/nova-governor",
   "crates/nova-verifier",
-  "crates/nova-persistence"
+  "crates/nova-persistence",
+  "crates/nova-defi-types"
 ]
 resolver="2"
 [workspace.package]
