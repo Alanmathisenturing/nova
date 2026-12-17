@@ -36,6 +36,7 @@ pub struct AssetId {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Amount {
+    pub asset: AssetId,
     pub raw: u128,
     pub decimals: u8,
 }
@@ -58,7 +59,7 @@ impl Amount {
     }
 
     fn ensure_same_unit(self, rhs: Self) -> Result<(), DefiTypeError> {
-        if self.decimals != rhs.decimals {
+        if self.asset != rhs.asset || self.decimals != rhs.decimals {
             return Err(DefiTypeError::UnitMismatch);
         }
         Ok(())
@@ -169,21 +170,20 @@ impl MarketSnapshot {
         if self.supply_asset.chain != self.chain || self.debt_asset.chain != self.chain {
             return Err(DefiTypeError::ChainMismatch);
         }
+        if self.supply_asset != self.debt_asset
+            || self.total_supply.asset != self.supply_asset
+            || self.total_borrow.asset != self.debt_asset
+        {
+            return Err(DefiTypeError::UnitMismatch);
+        }
         if self.total_supply.raw == 0 {
             return Err(DefiTypeError::EmptyMarket);
         }
-        if self.total_supply.decimals != self.supply_asset_decimals()
-            || self.total_borrow.decimals != self.debt_asset_decimals()
-        {
+        if self.total_supply.decimals != self.total_borrow.decimals {
             return Err(DefiTypeError::UnitMismatch);
         }
         Ok(())
     }
-
-    // Asset decimals are adapter metadata. These accessors are placeholders for
-    // canonical decimal metadata carried by the adapter in the next schema revision.
-    fn supply_asset_decimals(&self) -> u8 { self.total_supply.decimals }
-    fn debt_asset_decimals(&self) -> u8 { self.total_borrow.decimals }
 
     pub fn utilization(&self) -> Result<Rate, DefiTypeError> {
         if self.total_supply.raw == 0 {
@@ -249,15 +249,15 @@ mod tests {
 
     #[test]
     fn amount_addition_rejects_unit_mismatch() {
-        let a = Amount { raw: 10, decimals: 6 };
-        let b = Amount { raw: 10, decimals: 18 };
+        let a = Amount { asset: asset(1, 1), raw: 10, decimals: 6 };
+        let b = Amount { asset: asset(1, 1), raw: 10, decimals: 18 };
         assert_eq!(a.checked_add(b), Err(DefiTypeError::UnitMismatch));
     }
 
     #[test]
     fn amount_arithmetic_is_checked() {
-        let a = Amount { raw: u128::MAX, decimals: 6 };
-        let b = Amount { raw: 1, decimals: 6 };
+        let a = Amount { asset: asset(1, 1), raw: u128::MAX, decimals: 6 };
+        let b = Amount { asset: asset(1, 1), raw: 1, decimals: 6 };
         assert_eq!(a.checked_add(b), Err(DefiTypeError::ArithmeticOverflow));
     }
 
