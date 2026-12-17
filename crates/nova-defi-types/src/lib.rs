@@ -45,6 +45,7 @@ impl Amount {
     pub fn checked_add(self, rhs: Self) -> Result<Self, DefiTypeError> {
         self.ensure_same_unit(rhs)?;
         Ok(Self {
+            asset: self.asset,
             raw: self.raw.checked_add(rhs.raw).ok_or(DefiTypeError::ArithmeticOverflow)?,
             decimals: self.decimals,
         })
@@ -53,6 +54,7 @@ impl Amount {
     pub fn checked_sub(self, rhs: Self) -> Result<Self, DefiTypeError> {
         self.ensure_same_unit(rhs)?;
         Ok(Self {
+            asset: self.asset,
             raw: self.raw.checked_sub(rhs.raw).ok_or(DefiTypeError::InsufficientAmount)?,
             decimals: self.decimals,
         })
@@ -182,6 +184,9 @@ impl MarketSnapshot {
         if self.total_supply.decimals != self.total_borrow.decimals {
             return Err(DefiTypeError::UnitMismatch);
         }
+        if self.total_borrow.raw > self.total_supply.raw {
+            return Err(DefiTypeError::InvalidUtilization);
+        }
         Ok(())
     }
 
@@ -226,6 +231,7 @@ pub enum DefiTypeError {
     CrossChainPriceRequiresBridgeProof,
     ChainMismatch,
     EmptyMarket,
+    InvalidUtilization,
     InvalidRiskParameters,
 }
 
