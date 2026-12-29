@@ -56,8 +56,9 @@ impl InstitutionalRuntime {
   event.validate()?;
   if action.state_root!=self.state.root||action.event!=event.id{return Err(InstitutionError::StaleStateRoot)}
   let expected=issue(&self.authority(),&action,now).map_err(InstitutionError::Policy)?; if expected!=permit{return Err(InstitutionError::Policy(PolicyError::Denied))}
+  let proposal=state_transition(&self.state.execution,&event).map_err(|_|InstitutionError::Agency)?;
   self.permit_ledger.consume(&permit,&action,now).map_err(InstitutionError::Policy)?;
-  let proposal=state_transition(&self.state.execution,&event).map_err(|_|InstitutionError::Agency)?;let prior=self.state.root;
+  let prior=self.state.root;
   self.state.execution=proposal.next;self.state.refresh();self.history.push(InstitutionalEvent::Executed{event,action,permit,now});
   self.witnesses.push(InstitutionalWitness{event_digest:self.history.last().unwrap().digest(),prior_root:prior,next_root:self.state.root});Ok(self.state.root)
  }
