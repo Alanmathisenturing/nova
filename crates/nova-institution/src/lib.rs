@@ -2,7 +2,7 @@ use nova_adjudication::{AdjudicationCase, AdjudicationRecord, AgencyId, Claim, V
 use nova_agency::{transition as agency_transition, AgencyState, AgencyStatus};
 use nova_evidence::{Evidence, EvidenceError};
 use nova_event_bus::{Event, EventError};
-use nova_glasswing::{issue, Action, Authority, Capability, Permit, PolicyError};
+use nova_glasswing::{issue, Action, Authority, Capability, Permit, PermitLedger, PolicyError};
 use nova_state::{transition as state_transition, State};
 use nova_types::{Digest, StateRoot};
 use nova_persistence::{Journal, JournalError};
@@ -38,9 +38,9 @@ pub enum InstitutionError { Evidence(EvidenceError), Event(EventError), Agency, 
 impl From<EvidenceError> for InstitutionError {fn from(e:EvidenceError)->Self{Self::Evidence(e)}}
 impl From<EventError> for InstitutionError {fn from(e:EventError)->Self{Self::Event(e)}}
 
-pub struct InstitutionalRuntime { genesis:AgencyState, state:InstitutionalState, history:Vec<InstitutionalEvent>, witnesses:Vec<InstitutionalWitness> }
+pub struct InstitutionalRuntime { genesis:AgencyState, state:InstitutionalState, history:Vec<InstitutionalEvent>, witnesses:Vec<InstitutionalWitness>, permit_ledger:PermitLedger }
 impl InstitutionalRuntime {
- pub fn new(agency:AgencyState)->Self{Self{genesis:agency.clone(),state:InstitutionalState::new(agency),history:Vec::new(),witnesses:Vec::new()}}
+ pub fn new(agency:AgencyState)->Self{Self{genesis:agency.clone(),state:InstitutionalState::new(agency),history:Vec::new(),witnesses:Vec::new(),permit_ledger:PermitLedger::default()}}
  pub fn state(&self)->&InstitutionalState{&self.state}
  pub fn history(&self)->&[InstitutionalEvent]{&self.history}
  pub fn witnesses(&self)->&[InstitutionalWitness]{&self.witnesses}
@@ -56,8 +56,9 @@ impl InstitutionalRuntime {
   event.validate()?;
   if action.state_root!=self.state.root||action.event!=event.id{return Err(InstitutionError::StaleStateRoot)}
   let expected=issue(&self.authority(),&action,now).map_err(InstitutionError::Policy)?; if expected!=permit{return Err(InstitutionError::Policy(PolicyError::Denied))}
-  nova_glasswing::authorize(&permit,&action,now).map_err(InstitutionError::Policy)?;
-  let proposal=state_transition(&self.state.execution,&event).map_err(|_|InstitutionError::Agency)?;let prior=self.state.root;
+  let proposal=state_transition(&self.state.execution,&event).map_err(|_|InstitutionError::Agency)?;
+  self.permit_ledger.consume(&permit,&action,now).map_err(InstitutionError::Policy)?;
+  let prior=self.state.root;
   self.state.execution=proposal.next;self.state.refresh();self.history.push(InstitutionalEvent::Executed{event,action,permit,now});
   self.witnesses.push(InstitutionalWitness{event_digest:self.history.last().unwrap().digest(),prior_root:prior,next_root:self.state.root});Ok(self.state.root)
  }
@@ -66,10 +67,11 @@ impl InstitutionalRuntime {
   if action.state_root!=self.state.root||action.event!=event.id{return Err(InstitutionError::StaleStateRoot)}
   let expected=issue(&self.authority(),&action,now).map_err(InstitutionError::Policy)?;
   if expected!=permit{return Err(InstitutionError::Policy(PolicyError::Denied))}
-  nova_glasswing::authorize(&permit,&action,now).map_err(InstitutionError::Policy)?;
+  self.permit_ledger.validate_available(&permit,&action,now).map_err(InstitutionError::Policy)?;
   let proposal=state_transition(&self.state.execution,&event).map_err(|_|InstitutionError::Agency)?;
-  // Persist before committing memory state; append failure leaves the state unchanged.
+  // Persist before consuming the permit or committing memory state; append failure leaves both unchanged.
   journal.append(&event).map_err(|e:JournalError|InstitutionError::Persistence(format!("{e:?}")))?;
+  self.permit_ledger.consume(&permit,&action,now).map_err(InstitutionError::Policy)?;
   let prior=self.state.root;
   self.state.execution=proposal.next;
   self.state.refresh();
@@ -85,6 +87,7 @@ impl InstitutionalRuntime {
   let mut agency=self.genesis.clone();
   let mut exec=State::default();
   let mut root=root_of(&agency,&exec);
+  let mut permit_ledger=PermitLedger::default();
   for (index,item) in self.history.iter().enumerate() {
    let witness=&self.witnesses[index];
    if witness.prior_root!=root||witness.event_digest!=item.digest(){return Err(InstitutionError::Replay)}
@@ -104,7 +107,7 @@ impl InstitutionalRuntime {
      let authority=Authority{actor:format!("agency:{}",agency.id.0),capability:Capability{name:"counter.increment".into(),scope:"counter".into()},expires_at:Some(agency.epoch+100),revoked:!matches!(agency.status,AgencyStatus::Active|AgencyStatus::Probation)};
      let expected=issue(&authority,action,*now).map_err(|_|InstitutionError::Replay)?;
      if expected!=*permit{return Err(InstitutionError::Replay)}
-     nova_glasswing::authorize(permit,action,*now).map_err(|_|InstitutionError::Replay)?;
+     permit_ledger.consume(permit,action,*now).map_err(|_|InstitutionError::Replay)?;
      exec=state_transition(&exec,event).map_err(|_|InstitutionError::Replay)?.next;
      root=root_of(&agency,&exec);
     }

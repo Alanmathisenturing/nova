@@ -1,4 +1,5 @@
 use nova_types::{Digest, EventId, StateRoot};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Capability {
@@ -39,6 +40,7 @@ pub enum PolicyError {
     Revoked,
     Expired,
     StateRootMismatch,
+    PermitConsumed,
 }
 
 impl Action {
@@ -101,6 +103,50 @@ pub fn authorize(
         return Err(PolicyError::Expired);
     }
     Ok(())
+}
+
+/// In-memory, single-process replay guard for one-time permits.
+///
+/// The ledger is deliberately separate from permit validation: validation is
+/// pure, while consumption mutates the ledger. Durable deployments must persist
+/// the consumed set atomically with the state transition.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PermitLedger {
+    consumed: BTreeSet<Digest>,
+}
+
+impl PermitLedger {
+    pub fn is_consumed(&self, permit: &Permit) -> bool {
+        self.consumed.contains(&permit.action_digest)
+    }
+
+    pub fn validate_available(
+        &self,
+        permit: &Permit,
+        action: &Action,
+        now: u64,
+    ) -> Result<(), PolicyError> {
+        authorize(permit, action, now)?;
+        if self.is_consumed(permit) {
+            return Err(PolicyError::PermitConsumed);
+        }
+        Ok(())
+    }
+
+    pub fn consume(
+        &mut self,
+        permit: &Permit,
+        action: &Action,
+        now: u64,
+    ) -> Result<(), PolicyError> {
+        self.validate_available(permit, action, now)?;
+        self.consumed.insert(permit.action_digest);
+        Ok(())
+    }
+
+    pub fn consumed_count(&self) -> usize {
+        self.consumed.len()
+    }
 }
 
 #[cfg(test)]
@@ -178,5 +224,50 @@ mod tests {
     #[test]
     fn identical_actions_have_identical_digests() {
         assert_eq!(action(root(1)).digest(), action(root(1)).digest());
+    }
+
+    #[test]
+    fn permit_can_be_consumed_only_once() {
+        let a = action(root(1));
+        let p = issue(&authority(), &a, 50).unwrap();
+        let mut ledger = PermitLedger::default();
+
+        ledger.consume(&p, &a, 50).unwrap();
+
+        assert_eq!(ledger.consumed_count(), 1);
+        assert_eq!(
+            ledger.consume(&p, &a, 50),
+            Err(PolicyError::PermitConsumed)
+        );
+    }
+
+    #[test]
+    fn failed_validation_does_not_consume_permit() {
+        let a = action(root(1));
+        let p = issue(&authority(), &a, 50).unwrap();
+        let mut ledger = PermitLedger::default();
+        let stale = action(root(2));
+
+        assert_eq!(
+            ledger.consume(&p, &stale, 50),
+            Err(PolicyError::Denied)
+        );
+        assert_eq!(ledger.consumed_count(), 0);
+        assert!(ledger.consume(&p, &a, 50).is_ok());
+    }
+
+    #[test]
+    fn ledger_clone_preserves_consumption_state() {
+        let a = action(root(1));
+        let p = issue(&authority(), &a, 50).unwrap();
+        let mut ledger = PermitLedger::default();
+        ledger.consume(&p, &a, 50).unwrap();
+
+        let restored = ledger.clone();
+        assert!(restored.is_consumed(&p));
+        assert_eq!(
+            restored.validate_available(&p, &a, 50),
+            Err(PolicyError::PermitConsumed)
+        );
     }
 }
